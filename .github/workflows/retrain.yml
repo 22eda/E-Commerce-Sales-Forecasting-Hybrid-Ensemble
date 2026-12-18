@@ -1,0 +1,60 @@
+name: Weekly retrain
+
+# Every Monday 06:00 UTC, or by hand from the Actions tab.
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      as_of:
+        description: "Train as if today were this date (YYYY-MM-DD). Empty = all data."
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  retrain:
+    runs-on: ubuntu-latest
+    env:
+      MLFLOW_DISABLE_TELEMETRY: "true"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -e ".[tracking]" tabulate
+
+      - name: Rebuild the daily series from raw transactions
+        run: python -m salesforecast.data
+
+      - name: Backtest, pick champion, refit, log to MLflow
+        env:
+          AS_OF: ${{ inputs.as_of }}
+        run: |
+          if [ -n "$AS_OF" ]; then python -m salesforecast.train --as-of "$AS_OF"; else python -m salesforecast.train; fi
+
+      - name: Monitoring replay (drift check per week)
+        run: python -m salesforecast.monitor --weeks 8
+
+      - name: Write run summary
+        run: |
+          python - >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, pandas as pd
+          meta = json.load(open("artifacts/metadata.json"))
+          print(f"## Champion: `{meta['champion']}` (trained until {meta['trained_until']})\n")
+          rows = [{"model": k, **v} for k, v in meta["test_metrics"].items()]
+          print(pd.DataFrame(rows).to_markdown(index=False), "\n")
+          rep = pd.read_csv("artifacts/replay.csv")
+          print("### Weekly replay\n")
+          print(rep.to_markdown(index=False))
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: model-${{ github.run_number }}
+          path: |
+            artifacts/
+            mlflow.db
+          retention-days: 30

@@ -6,6 +6,63 @@ Bachelor's thesis project, Statistics and Computer Science, Bilecik Şeyh Edebal
 
 **Answer:** not on this dataset. With every model evaluated under the same conditions, one-day-ahead SARIMAX had the lowest error. The stacking ensemble came second and beat both of its base models.
 
+## Production service
+
+The thesis notebook is now also a small forecasting service: a data pipeline, automatic model selection, a REST API, a dashboard, experiment tracking and weekly retraining with drift monitoring.
+
+```mermaid
+flowchart LR
+    A[Raw transactions<br/>1,067,371 rows] -->|salesforecast.data| B[Daily revenue<br/>739 days]
+    B -->|salesforecast.train| C{Backtest<br/>SARIMAX · XGBoost · naive}
+    C -->|lowest validation RMSE| D[Champion bundle]
+    C --> M[(MLflow)]
+    D --> E[FastAPI /forecast]
+    D --> F[Streamlit dashboard]
+    G[GitHub Actions<br/>weekly cron] -->|retrain + monitor| C
+```
+
+| Piece | What it does |
+| :--- | :--- |
+| `src/salesforecast/data.py` | Cleans raw transactions and builds the daily series, same rules as the notebook |
+| `src/salesforecast/features.py` | The 38 thesis features; a test checks none of them use the target day or later |
+| `src/salesforecast/models.py` | SARIMAX, Log-XGBoost and a naive baseline behind one interface |
+| `src/salesforecast/train.py` | Picks the champion on a validation window, reports test metrics, refits, logs to MLflow |
+| `src/salesforecast/monitor.py` | Replays the last 8 weeks as if live: scores last week's champion, flags drift, retrains |
+| `api/main.py` | FastAPI: `/forecast`, `POST /forecast` with new data, `/model`, `/history`, `/metrics`, `/health` |
+| `dashboard/app.py` | Streamlit: forecast, backtest comparison, monitoring |
+| `.github/workflows/` | CI (lint, 20 tests, Docker smoke test), weekly retrain, deploy to Hugging Face Spaces |
+
+**Result:** SARIMAX wins model selection on the validation window and reproduces the thesis test numbers exactly (MAE £6,191, RMSE £7,940). The monitoring replay flags 4 of 8 weeks in November and December, when gift-season sales made the champion's error more than 1.25× its validation error. That is the signal a weekly job would raise in production.
+
+![Dashboard](figures/dashboard_forecast.png)
+
+### Run it
+
+```bash
+pip install -e ".[api,dashboard,tracking,dev]"
+python -m salesforecast.train          # backtest, choose champion, save artifacts/, log to MLflow
+python -m salesforecast.monitor        # weekly retraining replay -> artifacts/replay.csv
+uvicorn api.main:app                   # http://localhost:8000/docs
+streamlit run dashboard/app.py         # http://localhost:8501
+mlflow ui --backend-store-uri sqlite:///mlflow.db
+pytest
+```
+
+Or with Docker (the image trains the model at build time):
+
+```bash
+docker compose up --build              # API on :8000, dashboard on :8501
+curl "localhost:8000/forecast?horizon=7"
+```
+
+### Deploy the dashboard
+
+1. Create a Space on Hugging Face with SDK **Docker**.
+2. In this repository's settings add the secret `HF_TOKEN` (a Hugging Face write token) and the variable `HF_SPACE` (for example `user/daily-revenue-forecast`).
+3. Run the *Deploy dashboard to Hugging Face Spaces* workflow. Later pushes to `main` redeploy it.
+
+The data ends on 9 December 2011, so the weekly job retrains on the same data; it shows the mechanics, and `--as-of` lets you train as of any earlier date.
+
 ## Results
 
 One-day-ahead forecasts on the last 60 days (11 Oct to 9 Dec 2011):
@@ -56,7 +113,7 @@ All three are fixed in the current notebook. The thesis presentation (`.pptx`) i
 - The winsorization limits are computed on the full dataset
 - The models forecast total daily revenue, not demand per product
 
-## Run it
+## Run the notebook
 
 ```bash
 pip install -r requirements.txt
@@ -66,10 +123,14 @@ jupyter notebook hibrit_model.ipynb
 The notebook is in Turkish and reads `data/online_retail.csv`. It ran in under two minutes on a laptop CPU.
 
 ```text
-data/online_retail.csv    raw dataset
-hibrit_model.ipynb        full pipeline
-Veriyi tanımak.ipynb      early data exploration
-figures/                  model comparison chart and results table
+data/online_retail.csv          raw dataset
+data/processed/                 daily revenue series used by the service
+hibrit_model.ipynb              full thesis pipeline
+Veriyi tanımak.ipynb            early data exploration
+src/salesforecast/              data, features, models, training, monitoring
+api/  dashboard/                FastAPI service and Streamlit dashboard
+tests/                          pytest suite
+figures/                        charts and results table
 ```
 
 **Author:** Edanur Demirel. **Advisor:** Prof. Serpil Türkyılmaz

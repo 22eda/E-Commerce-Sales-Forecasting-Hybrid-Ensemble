@@ -1,0 +1,6 @@
+Model Mimarisi,MAE (£),RMSE (£),R² Skoru
+Naif (geçen haftanın aynı günü),6570.0,9083.82,0.5928
+SARIMAX (1 gün sonrası),6190.71,7939.74,0.6889
+Log-XGBoost,6486.39,8922.9,0.6071
+Çok Değişkenli Bi-LSTM,9878.03,12729.57,0.2003
+Stacking Ensemble (XGB + BiLSTM + Ridge),6441.68,8489.24,0.6443
